@@ -1,29 +1,69 @@
-// A working news-image-daily entry (Node 22, standard library only): its image is the entry.png beside this file, and
-// the program copies it to /output/entry.png. A starting point, not a winner: replace the image. The gate takes a
-// whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels, and the judge sees exactly the bytes copied.
+// Copies entry.png to the gate's output directory (Node 22, standard library only).
 //
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
+// The gate takes a whole PNG or JPEG of at most 1 MiB and 1024 by 1024 pixels, and the
+// judge sees exactly the bytes copied. Outside the grader's container, MAKEFUN_OUTPUT_DIR
+// stands in for /output:
+//
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+//
+// Exits non-zero when entry.png is missing, when the copy fails, or when the picture is
+// past a gate limit.
 
-import { copyFileSync } from 'node:fs';
-import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, existsSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync, statSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-copyFileSync(new URL('./entry.png', import.meta.url), join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+const LIMITS = { max_bytes: 1048576, max_width: 1024, max_height: 1024 };
 
-// The gate's limits (reference/gate.json). The gate refuses a picture past them, not this program, which copies it
-// either way; it names on stderr each limit entry.png is past, so a local run shows it before you submit.
-for (const line of pictureRefusals(new URL('./entry.png', import.meta.url), { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) console.error(line);
+const here = dirname(fileURLToPath(import.meta.url));
+const source = join(here, 'entry.png');
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
+const target = join(outDir, 'entry.png');
+
+if (!existsSync(source)) {
+  console.error(`main.ts: entry.png is missing beside main.ts (looked in ${source})`);
+  process.exit(1);
+}
+
+try {
+  mkdirSync(outDir, { recursive: true });
+} catch (error) {
+  console.error(`main.ts: cannot create the output directory ${outDir}: ${String(error)}`);
+  process.exit(1);
+}
+
+try {
+  copyFileSync(source, target);
+} catch (error) {
+  console.error(`main.ts: cannot copy entry.png to ${target}: ${String(error)}`);
+  process.exit(1);
+}
+
+if (!existsSync(target) || statSync(target).size === 0) {
+  console.error(`main.ts: ${target} is missing or empty after the copy`);
+  process.exit(1);
+}
+
+// The gate's limits (reference/gate.json). The gate refuses a picture past them, not this
+// program, which copies it either way; it names on stderr each limit entry.png is past, so
+// a local run shows it before you submit.
+const refusals = pictureRefusals(source, LIMITS);
+for (const line of refusals) console.error(line);
+if (refusals.length > 0) process.exit(1);
+
+console.log(`main.ts: copied entry.png to ${target} (${statSync(target).size} bytes)`);
 
 // ---- picture refusals: this block is the same in every make.fun image kit's main.ts ----
 
 /**
- * Each gate limit the picture at `file` is past, one line each, under a line naming it: its bytes (`picture cap:`), its
- * pixel size from the PNG's IHDR or the JPEG's frame header, or no PNG or JPEG at all (`picture:`); none when it is
- * within them. The gate checks the whole file besides (every PNG chunk, the JPEG's segments), so passing here is no
- * promise; it reads at most the file's first 4 MiB.
+ * Each gate limit the picture at `file` is past, one line each, under a line naming it: its
+ * bytes (`picture cap:`), its pixel size from the PNG's IHDR or the JPEG's frame header, or
+ * no PNG or JPEG at all (`picture:`); none when it is within them. The gate checks the whole
+ * file besides (every PNG chunk, the JPEG's segments), so passing here is no promise; it
+ * reads at most the file's first 4 MiB.
  */
-function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: number; max_height: number }): string[] {
+function pictureRefusals(file: string, limits: { max_bytes: number; max_width: number; max_height: number }): string[] {
   const n = (v: number): string => v.toLocaleString('en-US');
   const fd = openSync(file, 'r');
   let bytes: number;
@@ -35,7 +75,7 @@ function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: numb
   } finally {
     closeSync(fd);
   }
-  const name = file.pathname.slice(file.pathname.lastIndexOf('/') + 1);
+  const name = file.slice(file.lastIndexOf('/') + 1);
   const size = pictureSize(head);
   const found: string[] = [];
   if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)})`);
